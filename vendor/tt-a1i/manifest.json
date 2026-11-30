@@ -2,8 +2,8 @@
   "provider": "tt-a1i",
   "repo": "tt-a1i/archify",
   "ref": "main",
-  "sha": "81c6be8d87090670c45d08a8f97f9d29c5af0bec",
-  "upstreamCommitDate": "2026-10-25T23:52:06+08:00",
+  "sha": "f52dc31789b8babc4b0ecf1e15b90a2412d12903",
+  "upstreamCommitDate": "2026-12-01T00:35:16+08:00",
   "skills": [
     "archify"
   ]

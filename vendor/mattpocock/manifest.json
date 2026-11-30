@@ -2,8 +2,8 @@
   "provider": "mattpocock",
   "repo": "mattpocock/skills",
   "ref": "main",
-  "sha": "5beb35b040e3de97e54fa9e386d7e42d15c295c2",
-  "upstreamCommitDate": "2026-10-19T16:51:40+01:00",
+  "sha": "adadb05629fd2a12717e1db6b4aa698116b6c3c9",
+  "upstreamCommitDate": "2026-11-30T13:48:39Z",
   "skills": [
     "ask-matt",
     "code-review",
