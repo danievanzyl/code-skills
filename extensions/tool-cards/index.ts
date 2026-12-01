@@ -6,7 +6,12 @@ const slot = Symbol("tool-card");
 const empty: Component = { render: () => [], invalidate() {} };
 const tint = (color: number, text: string) => `\x1b[${color}m${text}\x1b[0m`;
 
-type Row = { context: RenderContext; content: ToolExecutionComponent; frame: Component };
+type Row = {
+	context: RenderContext;
+	content: ToolExecutionComponent;
+	frame: Component;
+	updating: boolean;
+};
 
 export default function toolCards(pi: ExtensionAPI) {
 	pi.registerToolRenderer((name, next) => {
@@ -19,7 +24,7 @@ export default function toolCards(pi: ExtensionAPI) {
 				row.context = context;
 				return row;
 			}
-			row = { context } as Row;
+			row = { context, updating: true } as Row;
 			// Pi owns native slot reuse, fallback previews and expansion. Only its shell is replaced.
 			const renderers: ToolRenderers = {
 				...native,
@@ -32,7 +37,11 @@ export default function toolCards(pi: ExtensionAPI) {
 				})),
 			};
 			row.content = new ToolExecutionComponent(name, context.toolCallId, context.args, { showImages: false }, renderers,
-				{ requestRender: () => row.context.invalidate() } as TUI, context.cwd);
+				{ requestRender: () => {
+					// Native async updates may repaint. Mirroring Pi's updates must not re-enter Pi.
+					if (!row.updating) row.context.invalidate();
+				} } as TUI, context.cwd);
+			row.updating = false;
 			row.frame = {
 				render(width) {
 					if (width <= 0) return [];
@@ -42,14 +51,13 @@ export default function toolCards(pi: ExtensionAPI) {
 					const status = row.context.isError ? "\x1b[41;97;1mFAILED\x1b[0m"
 						: tint(color, row.context.isPartial ? "running" : "done");
 					const label = truncateToWidth(` ${tint(color, name.toUpperCase())} / ${status} `, width - 4);
-					return [
-						tint(color, "╭─") + label + tint(color, "─".repeat(width - 4 - visibleWidth(label)) + "─╮"),
-						...body.map(line => {
-							const fitted = truncateToWidth(line, inner, "");
-							return tint(color, "│") + " " + fitted + " ".repeat(inner - visibleWidth(fitted)) + " " + tint(color, "│");
-						}),
-						tint(color, "╰" + "─".repeat(width - 2) + "╯"),
-					];
+					const lines = [tint(color, "╭─") + label + tint(color, "─".repeat(width - 4 - visibleWidth(label)) + "─╮")];
+					for (const line of body) {
+						const fitted = truncateToWidth(line, inner, "");
+						lines.push(tint(color, "│") + " " + fitted + " ".repeat(inner - visibleWidth(fitted)) + " " + tint(color, "│"));
+					}
+					lines.push(tint(color, "╰" + "─".repeat(width - 2) + "╯"));
+					return lines;
 				},
 				invalidate() { row.content.invalidate(); },
 			};
@@ -60,8 +68,13 @@ export default function toolCards(pi: ExtensionAPI) {
 			renderShell: "self",
 			renderCall(args, _theme, context) {
 				const row = rowFor(context);
-				row.content.updateArgs(args);
-				row.content.setExpanded(context.expanded);
+				row.updating = true;
+				try {
+					row.content.updateArgs(args);
+					row.content.setExpanded(context.expanded);
+				} finally {
+					row.updating = false;
+				}
 				return row.frame;
 			},
 			renderResult(result, options, _theme, context) {

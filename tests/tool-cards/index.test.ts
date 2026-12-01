@@ -241,6 +241,19 @@ test("partial and concurrent executions keep their own native state and reuse bo
 	expect(second.render(70).map(plain).join("\n")).toContain("BASH / FAILED");
 });
 
+test("mirroring shell arguments does not invalidate the outer renderer", () => {
+	let renderRequests = 0;
+	const card = new ToolExecutionComponent("bash", "shell", { command: "echo before" }, {},
+		resolver()("bash", () => createBashToolDefinition(process.cwd())),
+		{ requestRender() { renderRequests++; } } as TUI, process.cwd());
+	card.updateArgs({ command: "echo after" });
+	card.updateResult(result("after"));
+	const text = card.render(60).map(plain).join("\n");
+	expect(text.match(/\$ echo after/g)).toHaveLength(1);
+	expect(text).not.toContain("echo before");
+	expect(renderRequests).toBe(1); // Only the outer updateArgs requests a repaint.
+});
+
 test("empty and partial shell output retain one frame and native live timing", () => {
 	const card = execution("bash", { command: "sleep 1" }, createBashToolDefinition(process.cwd()));
 	card.markExecutionStarted();
