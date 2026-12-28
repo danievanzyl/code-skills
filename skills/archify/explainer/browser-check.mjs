@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { scanHtml } from './check.mjs';
+import { findExplainerMarkup, scanHtml } from './check.mjs';
+import { REMOVE_UPDATE_NOTICE_SCRIPT } from '../bin/update-notice.mjs';
 
 export const EXPLAINER_VIEWPORTS = Object.freeze([Object.freeze({width:1280,height:900}),Object.freeze({width:1440,height:900})]);
 async function evaluate(browser, expression, awaitPromise=false) {
@@ -27,12 +28,83 @@ function measureNativePreviews() {
 /** Actual CSS/CTM geometry of the current native previews, including live resize. */
 export async function inspectNativePreviewLayout(browser) {return evaluate(browser,expression(measureNativePreviews));}
 
-async function measurePublicHtml(nativeClipping=true) {
+function showcaseReadingContract() {
+  const payload = document.getElementById('archify-explainer-prepared');
+  const bundle = JSON.parse(payload?.textContent || 'null');
+  const showcase = (bundle?.quality || bundle?.document?.meta?.quality_profile) === 'showcase';
+  if (!showcase) return { showcase };
+  const visible = element => {
+    const style = getComputedStyle(element);
+    const { width, height } = element.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && Number(style.opacity) !== 0 && width > 0 && height > 0;
+  };
+  const blocks = [...document.querySelectorAll('[data-block-type]')].filter(visible);
+  const invalidPreviews = blocks.filter(block => {
+    if (block.dataset.blockType !== 'diagram') return false;
+    const previews = block.querySelectorAll('.diagram-preview > svg');
+    if (previews.length !== 1) return true;
+    for (let element = previews[0]; element && element !== block; element = element.parentElement) {
+      if (!visible(element)) return true;
+    }
+    return false;
+  }).map(block => block.id);
+  const invalidFootnotes = [...document.querySelectorAll('.typical-ref')].filter(link => {
+    const number = /^\[(\d+)\]$/u.exec(link.textContent.trim())?.[1];
+    const id = `explainer-typical-${number}`;
+    return !number || link.getAttribute('href') !== `#${id}` || !document.getElementById(id)?.matches('.typical-footnotes li');
+  }).map(link => link.closest('[data-block-type], .panel')?.id || 'document');
+  return { showcase, blocks: blocks.map(block => [block.id, block.dataset.blockType]), invalidPreviews, invalidFootnotes };
+}
+
+async function measurePublicHtml(javascript=true) {
+  const nativeClipping = javascript;
+  // The reader publishes fit after fonts and paint. Static SVG bounds exist before then.
+  if (javascript && document.getElementById('explainer-reader') && document.documentElement.classList.contains('js')) {
+    const deadline = performance.now() + 5000;
+    while (document.querySelector('.diagram-preview:not([data-diagram-fit]) > svg')) {
+      if (performance.now() >= deadline) throw new Error('Timed out waiting for native diagram layout.');
+      await new Promise(requestAnimationFrame);
+    }
+  }
   const visible=e=>{const c=getComputedStyle(e),r=e.getBoundingClientRect();return c.display!=='none'&&c.visibility!=='hidden'&&Number(c.opacity)!==0&&r.width>0&&r.height>0;};
   const owner=e=>e.closest('[data-block-type],.panel')?.id || e.id || e.tagName.toLowerCase();
   const domPath=e=>{const parts=[];for(let p=e;p;p=p.parentElement){const tag=p.localName,peers=p.parentElement?Array.from(p.parentElement.children).filter(c=>c.localName===tag):[p];parts.unshift(`${tag}:nth-of-type(${peers.indexOf(p)+1})`);}return parts.join(' > ');};
   const identity=e=>({stableComponent:domPath(e),text:(e.textContent||'').trim().slice(0,160),label:e.getAttribute('aria-label')||e.getAttribute('title')||'',href:e.getAttribute('href')||null});
-  const ancestors=e=>{const result=[];for(let p=e.parentElement;p;p=p.parentElement)result.push(p);return result;};
+  const clipsOverflow = value => ['auto', 'scroll', 'hidden', 'clip'].includes(value);
+  const clipsWithoutScroll = value => value === 'hidden' || value === 'clip';
+  const canScroll = value => value === 'auto' || value === 'scroll';
+  const clamp = (value, min, max) => Math.max(min, Math.min(value, max));
+  const clipAncestors = element => {
+    let { left, right, top, bottom } = element.getBoundingClientRect();
+    const clips = [];
+    for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+      const { overflowX, overflowY, clipPath, clip, contain } = getComputedStyle(parent);
+      const clipX = clipsOverflow(overflowX), clipY = clipsOverflow(overflowY);
+      const paintContainment = /(?:paint|strict|content)/.test(contain);
+      const otherClip = clipPath !== 'none' || clip !== 'auto';
+      if (!clipX && !clipY && !paintContainment && !otherClip) continue;
+      const bounds = parent.getBoundingClientRect();
+      const cropX = left < bounds.left - 1 || right > bounds.right + 1;
+      const cropY = top < bounds.top - 1 || bottom > bounds.bottom + 1;
+      clips.push({
+        ...identity(parent), overflowX, overflowY,
+        scrollableX: canScroll(overflowX) && parent.scrollWidth > parent.clientWidth + 1,
+        scrollableY: canScroll(overflowY) && parent.scrollHeight > parent.clientHeight + 1,
+        nonScrollableClip: (cropX && clipsWithoutScroll(overflowX)) || (cropY && clipsWithoutScroll(overflowY))
+          || otherClip || (paintContainment && (cropX || cropY)),
+      });
+      // Outer ancestors can crop only the part that reaches them through this clip.
+      if (clipX || paintContainment) {
+        left = clamp(left, bounds.left, bounds.right);
+        right = clamp(right, bounds.left, bounds.right);
+      }
+      if (clipY || paintContainment) {
+        top = clamp(top, bounds.top, bounds.bottom);
+        bottom = clamp(bottom, bounds.top, bounds.bottom);
+      }
+    }
+    return clips;
+  };
   const regions=Array.from(document.querySelectorAll('body *')).filter(visible);
   // Chrome computes the actual containing-block/clip chain. Expanding only the
   // observer root exposes off-viewport boxes while retaining every local clip,
@@ -47,7 +119,7 @@ async function measurePublicHtml(nativeClipping=true) {
   }):new Map();
   const overflows=(nativeClipping?regions:[]).filter(e=>{const r=intersections.get(e).intersectionRect;return r.width>0&&r.height>0&&(r.left<-1||r.right>innerWidth+1);}).slice(0,20).map(e=>{const entry=intersections.get(e),r=entry.intersectionRect;return {...identity(e),component:owner(e),tag:e.tagName,left:r.left,right:r.right,bounds:{left:entry.boundingClientRect.left,right:entry.boundingClientRect.right}};});
   const localClipping=(nativeClipping?regions:[]).filter(e=>{const entry=intersections.get(e),r=entry.boundingClientRect,i=entry.intersectionRect;const style=getComputedStyle(e),ownCrop=(['hidden','clip'].includes(style.overflowX)&&e.scrollWidth>e.clientWidth+1)||(['hidden','clip'].includes(style.overflowY)&&e.scrollHeight>e.clientHeight+1);return (ownCrop||i.width<r.width-1||i.height<r.height-1)&&(Array.from(e.childNodes).some(n=>n.nodeType===3&&n.textContent.trim())||e.matches('a[href],button,input,select,textarea,[role=button],[role=link]'));}).map(e=>{
-    const clips=ancestors(e).filter(p=>{const s=getComputedStyle(p);return ['auto','scroll','hidden','clip'].includes(s.overflowX)||['auto','scroll','hidden','clip'].includes(s.overflowY)||s.clipPath!=='none'||s.clip!=='auto'||/(?:paint|strict|content)/.test(s.contain);}).map(p=>{const s=getComputedStyle(p),b=p.getBoundingClientRect(),t=e.getBoundingClientRect(),cropX=t.left<b.left-1||t.right>b.right+1,cropY=t.top<b.top-1||t.bottom>b.bottom+1;return {...identity(p),overflowX:s.overflowX,overflowY:s.overflowY,scrollableX:['auto','scroll'].includes(s.overflowX)&&p.scrollWidth>p.clientWidth+1,scrollableY:['auto','scroll'].includes(s.overflowY)&&p.scrollHeight>p.clientHeight+1,nonScrollableClip:(cropX&&['hidden','clip'].includes(s.overflowX))||(cropY&&['hidden','clip'].includes(s.overflowY))||s.clipPath!=='none'||s.clip!=='auto'||((cropX||cropY)&&/(?:paint|strict|content)/.test(s.contain))};});
+    const clips=clipAncestors(e);
     const entry=intersections.get(e),r=entry.boundingClientRect,i=entry.intersectionRect,scrollable=clips.some(c=>c.scrollableX||c.scrollableY),ownStyle=getComputedStyle(e),ownCrop=(['hidden','clip'].includes(ownStyle.overflowX)&&e.scrollWidth>e.clientWidth+1)||(['hidden','clip'].includes(ownStyle.overflowY)&&e.scrollHeight>e.clientHeight+1),nonScrollable=ownCrop||clips.some(c=>c.nonScrollableClip);
     return {...identity(e),component:owner(e),tag:e.tagName,access:scrollable?(nonScrollable?'mixed-scroll-and-clipping':'manual-scroll'):'clipped-no-manual-scroll',ownContentClipped:ownCrop,actionable:e.matches('a[href],button,input,select,textarea,[role=button],[role=link]'),keyboardReachability:'not-measured-by-clipping',bounds:{left:r.left,right:r.right,top:r.top,bottom:r.bottom},painted:{left:i.left,right:i.right,top:i.top,bottom:i.bottom,width:i.width,height:i.height},clipAncestors:clips};
   });
@@ -66,23 +138,50 @@ async function measurePublicHtml(nativeClipping=true) {
 
 async function keyboardTraversal(browser, controlCount) {
   const session=await browser.sessionPromise;
-  await evaluate(browser,"(function(){document.activeElement.blur();window.scrollTo(0,0);})()");
+  if(controlCount===0)return {count:0,reached:0,missing:[],ok:true,steps:0,unkeyedStops:0,stopReason:'all-reached'};
+  await evaluate(browser,"(function(){document.activeElement?.blur?.();window.scrollTo(0,0);window.__archifyQaTraversal={ids:new WeakMap(),next:1};})()");
   const reached=new Set();
-  // Radio groups intentionally expose one tab stop; Arrow keys reach siblings.
-  const record=async()=>{const state=await evaluate(browser,"({key:document.activeElement?.dataset.qaKey,radio:document.activeElement?.type==='radio',name:document.activeElement?.name})");if(state?.key!==undefined)reached.add(state.key);return state;};
+  const seen=new Set();
+  const repeatCycle=new Set();
   const arrowGroups=new Set();
-  for(let i=0;i<controlCount+3;i++) {
-    await browser.cdp.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Tab',code:'Tab',windowsVirtualKeyCode:9},session);
-    await browser.cdp.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Tab',code:'Tab',windowsVirtualKeyCode:9},session);
-    const state=await record();
-    if(state.radio&&!arrowGroups.has(state.name)) {
-      arrowGroups.add(state.name);
-      const siblings=await evaluate(browser,`document.querySelectorAll('input[type=radio][name="${state.name}"][data-qa-key]').length`);
-      for(let step=0;step<siblings;step++) {for(const type of ['keyDown','keyUp'])await browser.cdp.send('Input.dispatchKeyEvent',{type,key:'ArrowRight',code:'ArrowRight',windowsVirtualKeyCode:39},session);await record();}
+  let steps=0,unkeyedStops=0,stopReason='step-limit';
+  // Unkeyed native stops (SVG nodes with focus listeners, scrollable <pre>, reused floating
+  // cards) legitimately extend a single Tab pass past controlCount. Walk until every keyed
+  // control is reached, focus leaves the document, or a full cycle completes with no new stop.
+  const maxSteps=Math.max(2000,controlCount*20);
+  // Radio groups intentionally expose one tab stop; Arrow keys reach siblings.
+  const record=async()=>{const state=await evaluate(browser,"(()=>{const el=document.activeElement,atBoundary=!el||el===document.body||el===document.documentElement;let visitId=null;if(!atBoundary){const t=window.__archifyQaTraversal||(window.__archifyQaTraversal={ids:new WeakMap(),next:1});visitId=t.ids.get(el);if(!visitId){visitId=t.next++;t.ids.set(el,visitId);}}return {key:el?.dataset?.qaKey,radio:el?.type==='radio',name:el?.name,atBoundary,visitId};})()");if(state?.key!==undefined)reached.add(state.key);return state;};
+  const pressKey=async(key,code,windowsVirtualKeyCode)=>{for(const type of ['keyDown','keyUp'])await browser.cdp.send('Input.dispatchKeyEvent',{type,key,code,windowsVirtualKeyCode},session);};
+  try {
+    for(let i=0;i<maxSteps;i++) {
+      await pressKey('Tab','Tab',9);
+      steps++;
+      const state=await record();
+      if(state.atBoundary){stopReason='document-end';break;}
+      if(seen.has(state.visitId)) {
+        if(repeatCycle.has(state.visitId)){stopReason='cycle';break;}
+        repeatCycle.add(state.visitId);
+      } else {
+        seen.add(state.visitId);
+        repeatCycle.clear();
+        if(state.key===undefined)unkeyedStops++;
+      }
+      if(state.radio&&!arrowGroups.has(state.name)) {
+        arrowGroups.add(state.name);
+        const siblings=await evaluate(browser,`document.querySelectorAll('input[type=radio][name="${state.name}"][data-qa-key]').length`);
+        for(let step=0;step<siblings;step++) {
+          await pressKey('ArrowRight','ArrowRight',39);
+          const siblingState=await record();
+          if(!siblingState.atBoundary&&siblingState.visitId!==null&&!seen.has(siblingState.visitId)){seen.add(siblingState.visitId);repeatCycle.clear();}
+        }
+      }
+      if(reached.size===controlCount){stopReason='all-reached';break;}
     }
+    const missing=await evaluate(browser,`Array.from(document.querySelectorAll('[data-qa-key]')).filter(e=>!${JSON.stringify([...reached])}.includes(e.dataset.qaKey)).map(e=>({key:e.dataset.qaKey,stableComponent:e.dataset.qaPath,text:e.textContent.trim().slice(0,160),href:e.getAttribute('href')||null,tag:e.tagName,component:e.closest('[data-block-type],.panel')?.id||e.id||e.tagName.toLowerCase(),label:e.getAttribute('aria-label')||e.textContent.trim()||e.name,tabIndex:e.tabIndex,type:e.type,reason:'This active control was not reached by Tab or native radio ArrowRight navigation.'}))`);
+    return {count:controlCount,reached:reached.size,missing,ok:reached.size===controlCount,steps,unkeyedStops,stopReason};
+  } finally {
+    try { await evaluate(browser,'delete window.__archifyQaTraversal'); } catch {}
   }
-  const missing=await evaluate(browser,`Array.from(document.querySelectorAll('[data-qa-key]')).filter(e=>!${JSON.stringify([...reached])}.includes(e.dataset.qaKey)).map(e=>({key:e.dataset.qaKey,stableComponent:e.dataset.qaPath,text:e.textContent.trim().slice(0,160),href:e.getAttribute('href')||null,tag:e.tagName,component:e.closest('[data-block-type],.panel')?.id||e.id||e.tagName.toLowerCase(),label:e.getAttribute('aria-label')||e.textContent.trim()||e.name,tabIndex:e.tabIndex,type:e.type,reason:'This active control was not reached by Tab or native radio ArrowRight navigation.'}))`);
-  return {count:controlCount,reached:reached.size,missing,ok:reached.size===controlCount};
 }
 
 export async function inspectPublicHtml(browser,{artifactPath,width=1440,height=900,theme='light',themeControl='query',javascript=true,media='screen',keyboard=true,screenshotPath,writeScreenshot}={}) {
@@ -105,6 +204,8 @@ export async function inspectPublicHtml(browser,{artifactPath,width=1440,height=
     const url=pathToFileURL(artifactPath);if(themeControl==='query')url.searchParams.set('theme',theme);else clearStorage=await browser.cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:'try {localStorage.clear();sessionStorage.clear();} catch {}'},session);
     const loaded=browser.cdp.waitFor('Page.loadEventFired',session);loaded.catch(()=>{});
     const navigation=await browser.cdp.send('Page.navigate',{url:url.href},session);if(navigation.errorText)throw new Error(navigation.errorText);await loaded;
+    // Reader evidence describes the document, not the optional local update notice.
+    await evaluate(browser,REMOVE_UPDATE_NOTICE_SCRIPT);
     if(themeControl==='system'&&!javascript)await evaluate(browser,"(function(){try{localStorage.clear();sessionStorage.clear();return true;}catch{return false;}})()");
     // Inspector evaluation works with page JavaScript disabled; it does not run
     // or repair the artifact's reader. Font readiness is separate from reader JS.
@@ -129,14 +230,14 @@ export async function inspectPublicHtml(browser,{artifactPath,width=1440,height=
 export async function inspectNativeViewer(browser) {
   const parent=await browser.cdp.send('Page.getFrameTree',{},await browser.sessionPromise);
   const targets=await browser.cdp.send('Target.getTargets');
-  const target=targets.targetInfos.find(t=>t.type==='iframe'&&t.parentId===parent.frameTree.frame.id&&t.url.startsWith('about:srcdoc'));
+  const target=targets.targetInfos.find(t=>t.type==='iframe'&&(t.parentId??t.parentFrameId)===parent.frameTree.frame.id&&t.url.startsWith('about:srcdoc'));
   if(!target)return {available:false,errors:[]};
   const attached=await browser.cdp.send('Target.attachToTarget',{targetId:target.targetId,flatten:true});
   const errors=[];
   const stop=browser.cdp.subscribe?.(m=>{if(m.sessionId!==attached.sessionId)return;if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Runtime.consoleAPICalled'&&m.params.type==='error')errors.push(m.params.args.map(a=>a.value??a.description).join(' '));});
   try {
     await browser.cdp.send('Runtime.enable',{},attached.sessionId);
-    const result=await browser.cdp.send('Runtime.evaluate',{expression:"({ready:document.readyState,visibility:document.visibilityState,href:location.href,active:document.querySelector('svg[data-focus-active]')?.dataset.focusActive||'',nodes:[...new Set(Array.from(document.querySelectorAll('[data-focus-selected]')).map(e=>e.dataset.nodeId).filter(Boolean))],edges:[...new Set(Array.from(document.querySelectorAll('[data-edge-id][data-focus-match]')).map(e=>e.dataset.edgeId))],hasViewer:Boolean(window.Archify?.focus)})",returnByValue:true},attached.sessionId);
+    const result=await browser.cdp.send('Runtime.evaluate',{expression:"({ready:document.readyState,visibility:document.visibilityState,href:location.href,active:document.querySelector('svg[data-focus-active]')?.dataset.focusActive||'',nodes:[...new Set(Array.from(document.querySelectorAll('[data-focus-selected]')).map(e=>e.dataset.nodeId).filter(Boolean))],edges:[...new Set(Array.from(document.querySelectorAll('[data-edge-id][data-focus-match]')).map(e=>e.dataset.edgeId))],hasViewer:Boolean(window.Archify?.focus),preset:document.documentElement.dataset.preset||'',badges:['.header-row','.diagram-container'].map(s=>{const e=document.querySelector(s);return e?getComputedStyle(e,'::after').display:'absent';})})",returnByValue:true},attached.sessionId);
     if(result.exceptionDetails)throw new Error(result.exceptionDetails.text);
     return {available:true,targetId:target.targetId,...result.result.value,errors};
   } finally {stop?.();await browser.cdp.send('Target.detachFromTarget',{sessionId:attached.sessionId});}
@@ -169,6 +270,22 @@ export async function inspectExplainerBrowser(browser,options) {
     if(focus.nodes.length||focus.edges.length)check('diagram-focus',native.available&&native.ready==='complete'&&native.hasViewer&&Boolean(native.active)&&focus.nodes.length===native.nodes?.length&&focus.nodes.every(id=>native.nodes?.includes(id))&&(!focus.edges.length||focus.edges.length===native.edges?.length)&&focus.edges.every(id=>native.edges?.includes(id)),'The canonical Viewer did not focus the step’s exact nodes and edges.',focus.component,{...focus,dialog:frame,native});
     await press(browser,'Escape');
   }
+  const contract = await evaluate(browser, expression(showcaseReadingContract));
+  if (contract.showcase) {
+    if (metrics.measurementMethod?.clippingMeasured) {
+      const blocks = new Map(contract.blocks);
+      const reported = new Set();
+      for (const crop of metrics.localClipping) {
+        if (!['callout', 'comparison', 'chart', 'diagram'].includes(blocks.get(crop.component)) || reported.has(crop.component)) continue;
+        if (crop.ownContentClipped || crop.clipAncestors.some(ancestor => ancestor.nonScrollableClip)) {
+          check('local-clipping', false, 'Reading content is cropped within this block.', crop.component, crop);
+          reported.add(crop.component);
+        }
+      }
+    }
+    for (const id of contract.invalidPreviews) check('diagram-preview', false, 'Expected one visible native diagram preview SVG.', id);
+    for (const id of contract.invalidFootnotes) check('footnote-target', false, 'The reference number disagrees with its note target.', id);
+  }
   const nativeText=await inspectNativePreviewLayout(browser);
   for(const entry of nativeText){check('diagram-fit',entry.fit!=='insufficient'&&entry.scrollWidth<=entry.clientWidth+1&&entry.outsidePreview.length===0,'The native preview cannot fit its complete graph at the required text size.',entry.component,entry);check('diagram-text',entry.minimum!==null&&entry.minimum>=10&&(options.width<1440||entry.ratio>=0.75),'Native diagram text is below its viewport reading floor (10px; 75% of body at 1440).',entry.component,entry);}
   metrics.nativeText=nativeText;
@@ -193,16 +310,22 @@ export function explainerObservationDiagnostics({artifact,allObservations}) {
   const diagnostics=[];
   let locations=new Map(),sourceInput;
   try {
-    const parsed=scanHtml(fs.readFileSync(artifact,'utf8'));
+    const raw=fs.readFileSync(artifact,'utf8');
+    const parsed=findExplainerMarkup(raw) ?? scanHtml(raw);
     locations=new Map(parsed.elements.filter(e=>e.attrs.id).map(e=>[e.attrs.id,e.line]));
     const payload=parsed.scripts.find(s=>s.attrs.id==='archify-explainer-prepared');
     if(payload) {const bundle=JSON.parse(payload.text);sourceInput=bundle.sourcePath;bundle.document.panels.forEach((panel,index)=>{locations.set(panel.id,bundle.sourceMap?.[`/panels/${index}`]?.line||locations.get(panel.id)||1);panel.blocks.forEach((block,j)=>locations.set(block.id,bundle.sourceMap?.[`/panels/${index}/blocks/${j}`]?.line||locations.get(block.id)||1));});}
   }catch{}
   for(const entry of allObservations) {
-    const failures=[...(entry.overflowX?[{name:'horizontal-overflow',reason:'Rendered content exceeds the horizontal viewport.',component:entry.overflowElements[0]?.component || 'document'}]:[]),...entry.keyboardIssues.map(x=>({name:'keyboard',...x})),...(entry.keyboardTraversal&&!entry.keyboardTraversal.ok?entry.keyboardTraversal.missing.map(m=>({name:'keyboard-traversal',reason:`${m.reason} ${m.tag} ${m.label}`,component:m.component})):[]),...entry.consoleErrors.map(reason=>({name:'console-error',reason,component:'reader'})),...entry.references.map(x=>({name:'reference',reason:`Unresolved reference ${x.href}.`,component:x.component})),...entry.duplicateIds.map(id=>({name:'duplicate-id',reason:`Duplicate DOM ID ${id}.`,component:'document'})),...entry.smallText.map(x=>({name:'readability',reason:`Rendered text is ${x.fontSize}px, below 10px.`,component:x.component})),...entry.occluded.map(x=>({name:'control-occluded',reason:'Another element covers an active control.',component:x.component})),...(entry.interactionFailures || []),...entry.noJavaScript.filter(x=>!x.ok).map(x=>({name:'no-javascript',reason:`Static reading content or inactive controls fail with JavaScript disabled (${x.theme}).`,component:'document'})),...(!entry.print.ok?[{name:'print',reason:'Print hides necessary reading content or displays inactive controls.',component:'document'}]:[])];
+    const failures=[...(entry.overflowX?[{name:'horizontal-overflow',reason:'Rendered content exceeds the horizontal viewport.',component:entry.overflowElements[0]?.component || 'document'}]:[]),...entry.keyboardIssues.map(x=>({name:'keyboard',...x})),...(entry.keyboardTraversal&&!entry.keyboardTraversal.ok?entry.keyboardTraversal.missing.map(m=>({name:'keyboard-traversal',reason:`${m.reason} ${m.tag} ${m.label}`,component:m.component})):[]),...entry.consoleErrors.map(reason=>({name:'console-error',reason,component:'reader'})),...entry.references.map(x=>({name:'reference',reason:`Unresolved reference ${x.href}.`,component:x.component})),...entry.duplicateIds.map(id=>({name:'duplicate-id',reason:`Duplicate DOM ID ${id}.`,component:'document'})),...entry.smallText.map(x=>{const snippet=x.text?.replace(/\s+/g,' ').trim().slice(0,48),rounded=Number(x.fontSize.toFixed(2)),size=rounded>=10?x.fontSize:rounded;return {name:'readability',reason:`Rendered text${snippet?` "${snippet}"`:''} is ${size}px, below 10px.`,component:x.component};}),...entry.occluded.map(x=>({name:'control-occluded',reason:'Another element covers an active control.',component:x.component})),...(entry.interactionFailures || []),...entry.noJavaScript.filter(x=>!x.ok).map(x=>({name:'no-javascript',reason:`Static reading content or inactive controls fail with JavaScript disabled (${x.theme}).`,component:'document'})),...(!entry.print.ok?[{name:'print',reason:'Print hides necessary reading content or displays inactive controls.',component:'document'}]:[])];
     if(entry.resolvedTheme!==entry.theme)failures.push({name:'theme',reason:`Requested ${entry.theme}; resolved ${entry.resolvedTheme}.`,component:'theme'});
     for(const fail of failures)diagnostics.push({code:`explainer/browser-${fail.name}`,severity:'error',message:fail.reason,subject:{artifact,...(sourceInput?{input:sourceInput}:{}),line:locations.get(fail.component)||1,component:fail.component,viewport:{width:entry.width,height:entry.height,theme:entry.theme}},evidence:{reason:fail.reason,example:repairExample(fail.name),...(fail.measurement?{measurement:fail.measurement}:{})},supportedFixes:[repairExample(fail.name)]});
   }
   return diagnostics;
 }
-function repairExample(name) {return name==='horizontal-overflow'?'Use min-width:0 and bounded horizontal scrolling for tables or code.':name.startsWith('keyboard')?'Use a native button/link/input with visible focus and keyboard activation.':name==='no-javascript'||name==='print'?'Keep canonical content visible and hide interactive controls in no-JavaScript and print styles.':name==='diagram-text'?'Increase the diagram panel span until projected node text reaches 75% of body text.':'Repair the reported component and re-render the source.';}
+function repairExample(name) {
+  if (name === 'local-clipping') return 'Remove the fixed size or hidden overflow that crops this block. For wide tables, use a keyboard-accessible horizontal scroller.';
+  if (name === 'diagram-preview') return 'Re-render the native diagram and keep one visible SVG as a direct child of the diagram preview.';
+  if (name === 'footnote-target') return 'Re-render the authored typical-value link so its [n] label points to the matching note in the footnote list.';
+  return name==='horizontal-overflow'?'Use min-width:0 and bounded horizontal scrolling for tables or code.':name.startsWith('keyboard')?'Use a native button/link/input with visible focus and keyboard activation.':name==='no-javascript'||name==='print'?'Keep canonical content visible and hide interactive controls in no-JavaScript and print styles.':name==='diagram-text'?'Increase the diagram panel span until projected node text reaches 75% of body text.':name==='readability'?'Give the diagram panel more columns (or pair it with @steps), split wide workflows with phase rows, or omit redundant linear edge labels so rendered text stays at or above 10px.':name==='diagram-fit'?'Use a wider panel span, split wide flows into phase lanes, or simplify parallel branches so the complete diagram fits at readable text size.':'Repair the reported component and re-render the source.';
+}

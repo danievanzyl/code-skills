@@ -2,8 +2,8 @@
   "provider": "anthropics",
   "repo": "anthropics/skills",
   "ref": "main",
-  "sha": "dbd4588f9e1033efb41dad4bef2f7947c8993d44",
-  "upstreamCommitDate": "2026-10-09T18:45:49Z",
+  "sha": "719bc4d770751e89b8937629f83a2f87bcdef070",
+  "upstreamCommitDate": "2026-12-22T19:49:57Z",
   "skills": [
     "frontend-design"
   ]

@@ -1,92 +1,40 @@
 import { createHash } from 'node:crypto';
-import { lookup } from 'node:dns/promises';
-import http from 'node:http';
-import https from 'node:https';
 import net from 'node:net';
 import { BRAND_MARKS } from './generated-brand-marks.mjs';
 import { throwDiagnosticError } from './diagnostics.mjs';
-import { esc, textUnits } from './utils.mjs';
+import { textUnits } from './utils.mjs';
+import {
+  BRAND_COLLECTIONS as COLLECTIONS,
+  asBrandUrl as asUrl,
+  attachBrandMark,
+  brandLabelFitWidth,
+  brandMarkFor,
+  brandMetadataFor,
+  cloneDiagramWithBrandMarks,
+  findBrandMark,
+  listBrandMarks,
+  lookupForms,
+  measureBrandTopRailProblem as measureBrandTopRailProblemCore,
+  normalizeBrandSourceUrl,
+  renderBrandMark,
+} from './brand-marks-lookup.mjs';
 
-const COLLECTIONS = Object.freeze({
-  architecture: 'components',
-  workflow: 'nodes',
-  sequence: 'participants',
-  dataflow: 'nodes',
-  lifecycle: 'states',
-});
-const MARK_BY_LOOKUP = new Map();
-const MARK_BY_DOMAIN = new Map();
-const RESOLVED_BY_NODE = new WeakMap();
-const RESOLVED_MARK = Symbol('archify.brandMark');
+export {
+  brandLabelFitWidth,
+  brandMarkFor,
+  brandMetadataFor,
+  cloneDiagramWithBrandMarks,
+  findBrandMark,
+  listBrandMarks,
+  normalizeBrandSourceUrl,
+  renderBrandMark,
+};
+
 const MAX_HTML_BYTES = 256 * 1024;
 const MAX_IMAGE_BYTES = 1024 * 1024;
 const MAX_CAPTURE_CONCURRENCY = 3;
 const DEFAULT_CAPTURE_TIMEOUT_MS = 8000;
 const USER_AGENT = 'Archify/2.15 brand-preview';
-
-function lookupForms(value) {
-  const raw = String(value ?? '').trim().toLocaleLowerCase('en-US');
-  if (!raw) return [];
-  const dashed = raw.replace(/[\s_]+/g, '-');
-  const compact = raw.replace(/[\s_.-]+/g, '');
-  return [...new Set([raw, dashed, compact])];
-}
-
-for (const mark of BRAND_MARKS) {
-  for (const value of [mark.id, mark.title, ...mark.aliases]) {
-    for (const form of lookupForms(value)) {
-      if (!MARK_BY_LOOKUP.has(form)) MARK_BY_LOOKUP.set(form, mark);
-    }
-  }
-  for (const domain of mark.domains) MARK_BY_DOMAIN.set(domain, mark);
-}
-
-function asUrl(value) {
-  try {
-    const url = new URL(String(value));
-    return ['https:', 'http:'].includes(url.protocol) ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-// Public provenance is separate from the URL used to reproduce a pinned asset.
-export function normalizeBrandSourceUrl(value) {
-  const url = asUrl(value);
-  if (!url) return null;
-  url.username = '';
-  url.password = '';
-  url.search = '';
-  url.hash = '';
-  return url.href;
-}
-
-function domainMark(hostname) {
-  const host = hostname.toLocaleLowerCase('en-US').replace(/\.$/, '');
-  const candidates = [...MARK_BY_DOMAIN.entries()]
-    .filter(([domain]) => host === domain || host.endsWith(`.${domain}`))
-    .sort(([left], [right]) => right.length - left.length);
-  return candidates[0]?.[1] || null;
-}
-
-export function findBrandMark(value) {
-  const url = asUrl(value);
-  if (url) return domainMark(url.hostname);
-  for (const form of lookupForms(value)) {
-    const mark = MARK_BY_LOOKUP.get(form);
-    if (mark) return mark;
-  }
-  return null;
-}
-
-export function listBrandMarks(query = '') {
-  const needle = String(query).trim().toLocaleLowerCase('en-US');
-  return BRAND_MARKS.filter((mark) => {
-    if (!needle) return true;
-    return [mark.id, mark.title, mark.category, ...mark.aliases, ...mark.domains]
-      .some((value) => String(value).toLocaleLowerCase('en-US').includes(needle));
-  }).map(({ path, ...mark }) => mark);
-}
 
 function ipv4Private(address) {
   const parts = address.split('.').map(Number);
@@ -159,7 +107,7 @@ function beforeDeadline(promise, deadline) {
   });
 }
 
-async function resolveRequestTarget(url, deadline) {
+async function resolveRequestTarget(url, deadline, lookup) {
   const allowPrivate = process.env.ARCHIFY_BRAND_ALLOW_PRIVATE === '1';
   const host = validateUrlShape(url, allowPrivate);
   const directFamily = net.isIP(host);
@@ -186,9 +134,8 @@ function captureTimeoutMilliseconds() {
   return Math.max(100, Math.min(30000, Math.round(configured)));
 }
 
-function requestPinned(url, accept, target, deadline) {
+function requestPinned(transport, url, accept, target, deadline) {
   return new Promise((resolve, reject) => {
-    const transport = url.protocol === 'https:' ? https : http;
     const request = transport.request(url, {
       method: 'GET',
       signal: timeoutSignal(Math.max(1, Math.min(4500, deadline - Date.now()))),
@@ -218,12 +165,20 @@ function requestPinned(url, accept, target, deadline) {
   });
 }
 
+let networkDepsPromise;
+function networkDependencies() {
+  return networkDepsPromise ??= Promise.all([
+    import('node:dns/promises'), import('node:http'), import('node:https'),
+  ]);
+}
+
 async function checkedFetch(input, accept, deadline) {
   let current = new URL(input);
+  const [{ lookup }, { default: http }, { default: https }] = await networkDependencies();
   for (let redirects = 0; redirects <= 3; redirects += 1) {
     if (Date.now() >= deadline) throw new Error('brand capture timed out');
-    const target = await resolveRequestTarget(current, deadline);
-    const response = await requestPinned(current, accept, target, deadline);
+    const target = await resolveRequestTarget(current, deadline, lookup);
+    const response = await requestPinned(current.protocol === 'https:' ? https : http, current, accept, target, deadline);
     if ([301, 302, 303, 307, 308].includes(response.status)) {
       const location = response.headers.get('location');
       response.body.resume();
@@ -433,6 +388,49 @@ function iconCandidates(links, pageUrl) {
   return [...unique.values()].slice(0, 5).concat({ url: fallback, score: -1 });
 }
 
+// Necessary RIFF bounds, not a WebP bitstream decoder. Unknown chunks and
+// bytes after the declared RIFF end remain compatible with tolerant readers.
+// https://developers.google.com/speed/webp/docs/riff_container
+function webpChunks(buffer, start, end) {
+  const chunks = [];
+  for (let cursor = start; cursor < end;) {
+    if (end - cursor < 8) return null;
+    const size = buffer.readUInt32LE(cursor + 4);
+    const payload = cursor + 8;
+    const next = payload + size + (size % 2);
+    if (next > end) return null;
+    chunks.push({ type: buffer.toString('latin1', cursor, cursor + 4), start: payload, size });
+    cursor = next;
+  }
+  return chunks;
+}
+
+function hasWebpImageData(buffer) {
+  if (buffer.length < 12 || buffer.toString('latin1', 0, 4) !== 'RIFF'
+    || buffer.toString('latin1', 8, 12) !== 'WEBP') return false;
+  const end = buffer.readUInt32LE(4) + 8;
+  if (end < 12 || end > buffer.length) return false;
+  const chunks = webpChunks(buffer, 12, end);
+  if (!chunks) return false;
+  const isBitstream = ({ type }) => type === 'VP8 ' || type === 'VP8L';
+  let imageFound = false;
+  for (const chunk of chunks) {
+    if (isBitstream(chunk)) {
+      if (chunk.size === 0) return false;
+      imageFound = true;
+    } else if (chunk.type === 'ANMF') {
+      if (chunk.size < 16) return false;
+      // ANMF holds one level of padded subchunks after its 16-byte frame header.
+      const frame = webpChunks(buffer, chunk.start + 16, chunk.start + chunk.size);
+      if (!frame) return false;
+      const bitstreams = frame.filter(isBitstream);
+      if (!bitstreams.length || bitstreams.some(({ size }) => size === 0)) return false;
+      imageFound = true;
+    }
+  }
+  return imageFound;
+}
+
 function validIcoImageRanges(buffer) {
   if (buffer.length < 6 || buffer.readUInt16LE(0) !== 0 || buffer.readUInt16LE(2) !== 1) return false;
   const count = buffer.readUInt16LE(4);
@@ -474,10 +472,7 @@ async function imageData(response) {
         && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff
         && buffer.at(-2) === 0xff && buffer.at(-1) === 0xd9
       : (contentType === 'image/webp'
-        ? buffer.length >= 16
-          && buffer.toString('ascii', 0, 4) === 'RIFF'
-          && buffer.toString('ascii', 8, 12) === 'WEBP'
-          && buffer.readUInt32LE(4) + 8 <= buffer.length
+        ? hasWebpImageData(buffer)
         : validIcoImageRanges(buffer)));
   if (!signatureMatches) throw new Error(`brand asset bytes do not match ${contentType}`);
   return {
@@ -613,15 +608,13 @@ export async function prepareDiagramBrandMarks(diagramType, diagram) {
         unknown.push(`/${collection}/${index}/brand digest changed: expected ${node.brand.sha256}, received ${resolved.sha256}`);
         return;
       }
-      node[RESOLVED_MARK] = resolved;
-      RESOLVED_BY_NODE.set(node, resolved);
+      attachBrandMark(node, resolved);
       return;
     }
     const preset = findBrandMark(node.brand);
     if (preset) {
       const resolved = { ...preset, kind: 'preset', status: 'preset', sourceUrl: preset.provenance.source };
-      node[RESOLVED_MARK] = resolved;
-      RESOLVED_BY_NODE.set(node, resolved);
+      attachBrandMark(node, resolved);
       return;
     }
     const url = asUrl(node.brand);
@@ -647,60 +640,10 @@ export async function prepareDiagramBrandMarks(diagramType, diagram) {
   }
 }
 
-export function brandMarkFor(node) {
-  return node?.[RESOLVED_MARK] || RESOLVED_BY_NODE.get(node) || null;
+export function measureBrandTopRailProblem(node, width, minimumFontSize, subject = 'Node') {
+  return measureBrandTopRailProblemCore(node, width, minimumFontSize, subject, textUnits);
 }
 
-export function brandMetadataFor(node) {
-  const mark = brandMarkFor(node);
-  return mark ? {
-    brand: mark.title,
-    brandId: mark.id,
-    brandStatus: mark.status,
-    brandSource: mark.sourceUrl,
-  } : {};
-}
-
-export function brandLabelFitWidth(node, width) {
-  return brandMarkFor(node) ? Math.max(1, width - 48) : width;
-}
-
-export function brandTopRailProblem(node, width, minimumFontSize, subject = 'Node') {
-  if (!brandMarkFor(node)) return null;
-  const available = width - 48;
-  const required = textUnits(node.label) * minimumFontSize * 0.6;
-  if (available >= required) return null;
-  return `${subject} "${node.id}" brand top rail leaves ${Math.max(0, available)}px for its label, but `
-    + `"${node.label}" needs ~${Math.ceil(required)}px at the ${minimumFontSize}px legible minimum — widen the node or shorten the label.`;
-}
-
-function markAttrs(mark) {
-  return [
-    `data-brand-mark="${esc(mark.id)}"`,
-    `data-brand-title="${esc(mark.title)}"`,
-    `data-brand-status="${esc(mark.status)}"`,
-    mark.sourceUrl ? `data-brand-source="${esc(mark.sourceUrl)}"` : '',
-    mark.sha256 ? `data-brand-sha256="${esc(mark.sha256)}"` : '',
-  ].filter(Boolean).join(' ');
-}
-
-export function renderBrandMark(node, { x, y, size = 16 } = {}) {
-  const mark = brandMarkFor(node);
-  if (!mark) return '';
-  const inset = 3;
-  let content;
-  if (mark.kind === 'preset') {
-    const scale = (size - inset * 2) / mark.viewBox;
-    content = `<path d="${esc(mark.path)}" transform="translate(${inset} ${inset}) scale(${scale})" fill="#${esc(mark.hex)}"/>`;
-  } else if (mark.kind === 'remote') {
-    content = `<image href="${esc(mark.dataUrl)}" x="${inset}" y="${inset}" width="${size - inset * 2}" height="${size - inset * 2}" preserveAspectRatio="xMidYMid meet"/>`;
-  } else {
-    const scale = size / 20;
-    content = `<g transform="scale(${scale})" class="brand-mark-fallback"><circle cx="10" cy="10" r="5.2"/><path d="M4.8 10h10.4M10 4.8c1.6 1.6 2.4 3.3 2.4 5.2s-.8 3.6-2.4 5.2M10 4.8C8.4 6.4 7.6 8.1 7.6 10s.8 3.6 2.4 5.2"/></g>`;
-  }
-  return `<g aria-hidden="true" ${markAttrs(mark)} class="brand-mark" transform="translate(${x} ${y})">
-            <rect width="${size}" height="${size}" rx="4" class="brand-mark-badge"/>
-            ${content}
-            <rect width="${size}" height="${size}" rx="4" class="brand-mark-frame"/>
-          </g>`;
+export function brandTopRailProblem(node, width, minimumFontSize, subject) {
+  return measureBrandTopRailProblem(node, width, minimumFontSize, subject)?.message ?? null;
 }
