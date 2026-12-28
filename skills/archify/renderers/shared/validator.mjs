@@ -1,5 +1,10 @@
 import * as validators from './generated-validators.mjs';
-import { throwDiagnosticError } from './diagnostics.mjs';
+import { normalizeCardDot, throwDiagnosticError } from './diagnostics.mjs';
+
+const DIAGRAM_TYPES_WITH_CARDS = new Set([
+  'architecture', 'workflow', 'sequence', 'dataflow', 'lifecycle',
+  'erd', 'class', 'tree', 'timeline', 'waterfall',
+]);
 
 // "/nodes/3/label" reads much better as "/nodes/3 (id: "router") /label" for the
 // LLM fixing the JSON; resolve the nearest enclosing element's id or label.
@@ -35,13 +40,27 @@ function formatErrors(errors, data) {
   }).join('\n');
 }
 
-export function validateSchema(diagramType, data) {
+export function validateSchema(diagramType, data, { sourceReferencesOnly = false } = {}) {
   const validate = validators[diagramType];
   if (!validate) {
     throw new Error(`validateSchema: unknown diagram type "${diagramType}"`);
   }
+  if (!sourceReferencesOnly && DIAGRAM_TYPES_WITH_CARDS.has(diagramType) && Array.isArray(data?.cards)) {
+    let cards;
+    for (const [index, card] of data.cards.entries()) {
+      const dot = normalizeCardDot(card?.dot);
+      if (dot === card?.dot) continue;
+      cards ??= data.cards.slice();
+      cards[index] = { ...card, dot };
+    }
+    if (cards) data = { ...data, cards };
+  }
   if (!validate(data)) {
-    const diagnostics = validate.errors.map((error) => {
+    // Headless code-analysis accepts a partial architecture IR for mapping.
+    // Reuse the same generated source schema without requiring layout fields.
+    const errors = sourceReferencesOnly ? validate.errors.filter(error => /^\/components\/\d+\/sources(?:\/|$)/.test(error.instancePath)) : validate.errors;
+    if (!errors.length) return;
+    const diagnostics = errors.map((error) => {
       const annotated = annotatedPath(error.instancePath, data);
       const subject = {
         diagramType,
@@ -55,6 +74,7 @@ export function validateSchema(diagramType, data) {
       };
       const supportedFixes = {
         additionalProperties: [`remove unsupported property ${JSON.stringify(error.params?.additionalProperty)}`],
+        'false schema': [`remove unsupported value at ${annotated.path}`],
         required: [`add required property ${JSON.stringify(error.params?.missingProperty)}`],
         type: [`use ${JSON.stringify(error.params?.type)} at ${annotated.path}`],
         enum: [`choose one of the allowed values`],
@@ -76,7 +96,7 @@ export function validateSchema(diagramType, data) {
       };
     });
     throwDiagnosticError(
-      `${diagramType} schema validation failed:\n${formatErrors(validate.errors, data)}`,
+      `${diagramType} schema validation failed:\n${formatErrors(errors, data)}`,
       diagnostics,
     );
   }

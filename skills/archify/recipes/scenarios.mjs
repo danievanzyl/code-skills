@@ -1,7 +1,7 @@
 const RAW_RECIPES = [
   {
     id: 'system-overview', type: 'architecture', proof: 'web-app',
-    presentation: { preset: 'classic', motion: 'static' },
+    presentation: { preset: 'classic', motion: 'trace' },
     start: {
       en: { descriptionPrompt: 'Use Archify to turn this plain-language system description into a high-level architecture diagram: [describe the users, core components, primary path, external dependencies, and boundaries]. No repository is required. Ask only for missing facts that would materially change the diagram, mark any remaining unknowns instead of inventing them, and keep one obvious primary path across 8–12 core components.' },
       zh: { descriptionPrompt: '用 Archify 把下面这段自然语言系统描述画成高层架构图：[在这里描述用户、核心组件、主要路径、外部依赖和边界]。不需要代码库。只追问会实质影响图的缺失信息，其余不确定内容要标明而不是编造；保留 8–12 个核心组件和一条一眼可见的主路径。' },
@@ -252,7 +252,7 @@ const RAW_RECIPES = [
   },
   {
     id: 'database-schema', type: 'erd', proof: 'orders',
-    presentation: { preset: 'classic', motion: 'static', views: 'optional' },
+    presentation: { preset: 'classic', motion: 'trace' },
     start: {
       en: { descriptionPrompt: 'Use Archify to model this data model as an entity-relationship diagram: [paste the schema DDL, or describe the tables, their key columns, and how they relate]. No repository is required. Include every column the reader needs rather than a summary, mark primary, foreign, and unique keys, and draw each foreign-key relationship with the cardinality and optionality of both ends.' },
       zh: { descriptionPrompt: '用 Archify 把这份数据模型画成实体关系图：[粘贴建表 DDL，或描述表、关键字段以及表之间的关联]。不需要代码库。字段要完整而不是摘要，标注主键、外键和唯一键，并为每条外键关系画出两端的基数和可选性。' },
@@ -276,8 +276,108 @@ const RAW_RECIPES = [
     },
   },
   {
+    id: 'payment-modules', type: 'class', proof: 'payments',
+    presentation: { preset: 'classic', motion: 'trace' },
+    start: {
+      en: { descriptionPrompt: 'Use Archify to model this as a class diagram: [paste the types, their key members, and how they depend on or implement each other]. No repository is required. Show contracts as interfaces, mark implementations and dependencies explicitly, and list only the members the reader needs rather than every field.' },
+      zh: { descriptionPrompt: '用 Archify 把下面这些类型画成类图：[粘贴类型、关键成员，以及它们之间的依赖或实现关系]。不需要代码库。契约用接口表达，实现与依赖要明确标注；只列出读者需要的成员，而不是罗列所有字段。' },
+    },
+    signals: [['class diagram', 15], ['implements', 11], ['dependency', 9], ['type relationships', 12], ['类图', 15], ['接口', 12], ['实现关系', 12], ['依赖关系', 10], ['类型关系', 11]],
+    en: {
+      title: 'Payment module types', question: 'Which contracts exist, who implements them, and how do the types depend on each other?',
+      summary: 'A class diagram of services and gateways: one payment contract, two implementations, and the order service that depends on the contract.',
+      useWhen: 'Explaining an API contract, reviewing an inheritance or implementation graph, or onboarding developers to a module boundary.',
+      avoidWhen: 'The question is row-level data shape (ERD), runtime call order (sequence), or where code lives in a repository (tree).',
+      include: ['types with their key members', 'interfaces for contracts', 'implements and dependency arrows', 'one clear dependency direction'],
+      prompt: 'Use Archify class mode to model these types. Show each service or gateway as a type with the members the reader needs, introduce an interface for the payment contract, and draw explicit implements and depends-on relationships so the dependency direction is unambiguous. Do not invent members the code does not support.',
+    },
+    zh: {
+      title: '支付模块类型', question: '有哪些契约、谁实现了它们、类型之间如何依赖？',
+      summary: '用类图表达服务与网关：一个支付契约、两个实现，以及依赖该契约的订单服务。',
+      useWhen: '适合解释 API 契约、评审继承或实现关系图、梳理模块边界。',
+      avoidWhen: '如果重点是字段级数据形状（ERD）、运行期调用顺序（时序图）或代码在仓库中的位置（树图），请换其他配方。',
+      include: ['类型及其关键成员', '契约用接口表达', '实现与依赖箭头', '明确的依赖方向'],
+      prompt: '用 Archify 类图模式建模这些类型。每个服务或网关画成带关键成员的类型，为支付契约引入接口，并明确画出实现和依赖关系，让依赖方向一目了然。不要编造代码中不存在的成员。',
+    },
+  },
+  {
+    id: 'platform-hierarchy', type: 'tree', proof: 'payment-platform',
+    presentation: { preset: 'classic', motion: 'trace' },
+    start: {
+      en: { descriptionPrompt: 'Use Archify to draw this single-parent hierarchy as a tree: [paste the root, its levels, and what each branch contains]. No repository is required. Keep one parent per non-root node, group siblings that answer the same question, and mark unknown branches instead of inventing them.' },
+      zh: { descriptionPrompt: '用 Archify 把下面的单亲层级画成树图：[粘贴根节点、各层级，以及每个分支包含的内容]。不需要代码库。每个非根节点只有一个父节点，回答同一问题的兄弟节点放在一起；未知分支要标明而不是编造。' },
+    },
+    signals: [['tree diagram', 15], ['hierarchy', 13], ['repository structure', 12], ['module breakdown', 12], ['capability breakdown', 12], ['containment', 9], ['树图', 15], ['层级', 13], ['仓库结构', 12], ['模块拆分', 12], ['能力拆分', 12], ['包含关系', 9]],
+    en: {
+      title: 'Payment platform hierarchy', question: 'How is the platform decomposed, and what does each branch contain?',
+      summary: 'A single-parent tree of the payment platform: capability groups, the capabilities inside each, and where refunds and reconciliation sit.',
+      useWhen: 'Repository orientation, capability reviews, module inventories, or explaining a service breakdown.',
+      avoidWhen: 'The question is how components call each other (architecture) or how types depend on contracts (class).',
+      include: ['one root with clear levels', 'one parent per non-root node', 'capability groups as branches', 'leaf contents stated, not implied'],
+      prompt: 'Use Archify tree mode to draw this single-parent hierarchy. Give every non-root node exactly one parent, group siblings under capability branches, and state what each leaf contains. Do not invent branches the evidence does not support.',
+    },
+    zh: {
+      title: '支付平台层级', question: '平台如何拆分，每个分支包含什么？',
+      summary: '支付平台的单亲树：能力分组、每组内的能力，以及退款与对账的位置。',
+      useWhen: '适合仓库梳理、能力评审、模块盘点或解释服务拆分。',
+      avoidWhen: '如果重点是组件之间如何互相调用（架构图）或类型如何依赖契约（类图），请换其他配方。',
+      include: ['一个根节点与清晰的层级', '每个非根节点只有一个父节点', '能力分组作为分支', '叶子节点的内容要写明'],
+      prompt: '用 Archify 树图模式绘制这个单亲层级。每个非根节点只有一个父节点，兄弟节点归入能力分支，并写明每个叶子包含什么。不要编造证据不支持的分支。',
+    },
+  },
+  {
+    id: 'incident-timeline', type: 'timeline', proof: 'payment-incident',
+    presentation: { preset: 'classic', motion: 'trace' },
+    start: {
+      en: { descriptionPrompt: 'Use Archify to lay out this incident or release history as a timeline: [paste the timestamps with time zone, the events, and the lanes they belong to]. No repository is required. State whether times are observed or illustrative, keep events in lanes by source, and mark uncertain timestamps instead of inventing them.' },
+      zh: { descriptionPrompt: '用 Archify 把这次事故或发布历史画成时间线：[粘贴带时区的时间戳、事件，以及事件所属泳道]。不需要代码库。注明时间是实测还是示意，事件按来源分泳道，不确定的时间要标明而不是编造。' },
+    },
+    signals: [['timeline', 14], ['incident timeline', 16], ['release history', 13], ['postmortem', 12], ['when did', 9], ['chronology', 12], ['时间线', 14], ['事故时间线', 16], ['发布历史', 13], ['复盘', 12], ['先后顺序', 10]],
+    en: {
+      title: 'Payment incident timeline', question: 'When did the incident unfold, in which lane, and how far apart were the events?',
+      summary: 'A timestamped incident review: deploy, alert, rollback, recovery, and closure across release, monitoring, and response lanes.',
+      useWhen: 'Incident reviews, release histories, audit narratives, or any question that starts with "when".',
+      avoidWhen: 'The question is exact call order between services (sequence) or state-machine transitions without wall-clock time (lifecycle).',
+      include: ['timestamps with time zone', 'events grouped by source lane', 'whether times are observed or illustrative', 'a single chronological axis'],
+      prompt: 'Use Archify timeline mode to lay out this history. Give every event a timestamp with its time zone, place events in source lanes, and label whether the times are observed or illustrative. Do not invent timestamps the record does not support.',
+    },
+    zh: {
+      title: '支付事故时间线', question: '事故何时展开、发生在哪条泳道、事件之间相隔多久？',
+      summary: '带时间戳的事故复盘：部署、告警、回滚、恢复与关闭，分布在发布、监控和响应泳道。',
+      useWhen: '适合事故复盘、发布历史、审计叙述，或任何以"何时"开头的问题。',
+      avoidWhen: '如果重点是服务之间的精确调用顺序（时序图）或没有墙钟时间的状态机流转（生命周期），请换其他配方。',
+      include: ['带时区的时间戳', '事件按来源泳道分组', '注明时间是实测还是示意', '一条按时间排列的主轴'],
+      prompt: '用 Archify 时间线模式排布这段历史。每个事件都给出带时区的时间戳，放入来源泳道，并注明时间是实测还是示意。不要编造记录中不存在的时间。',
+    },
+  },
+  {
+    id: 'checkout-timings', type: 'waterfall', proof: 'checkout-request',
+    presentation: { preset: 'classic', motion: 'trace' },
+    start: {
+      en: { descriptionPrompt: 'Use Archify to chart this request or agent run as a waterfall: [paste the spans with their start times and durations]. No repository is required. Show nesting where one span contains another, state whether timings are measured or illustrative, and mark unknown durations instead of inventing them.' },
+      zh: { descriptionPrompt: '用 Archify 把这次请求或智能体运行画成瀑布图：[粘贴各时间段及其开始时间与时长]。不需要代码库。存在包含关系时要体现嵌套，注明耗时是实测还是示意，未知时长要标明而不是编造。' },
+    },
+    signals: [['waterfall', 14], ['latency breakdown', 15], ['timing', 12], ['duration', 12], ['where time went', 13], ['瀑布图', 14], ['耗时', 13], ['时长', 12], ['延迟拆解', 15], ['时间段', 11]],
+    en: {
+      title: 'Checkout request execution', question: 'Where did the request spend its time, and which steps ran concurrently?',
+      summary: 'An execution waterfall of one checkout request: sequential spans, concurrent lookups, and the nested parent span.',
+      useWhen: 'Latency reviews, performance narratives, agent-run timing, or answering "where did the time go".',
+      avoidWhen: 'The question is event chronology across days (timeline) or message order between participants (sequence).',
+      include: ['spans with start and duration', 'concurrency shown by overlap', 'nesting for parent spans', 'whether timings are measured or illustrative'],
+      prompt: 'Use Archify waterfall mode to chart this run. Give every span its start time and duration, let overlapping spans show concurrency, and nest child spans under their parent. State whether the timings are measured or illustrative, and do not invent durations the record does not support.',
+    },
+    zh: {
+      title: '结账请求执行', question: '这次请求的时间花在哪里，哪些步骤在并发执行？',
+      summary: '一次结账请求的执行瀑布图：顺序时间段、并发查询，以及嵌套的父时间段。',
+      useWhen: '适合延迟评审、性能叙述、智能体运行计时，或回答"时间花在哪里"。',
+      avoidWhen: '如果重点是跨天的事件先后（时间线）或参与者之间的消息顺序（时序图），请换其他配方。',
+      include: ['时间段及其开始与时长', '重叠表示并发', '父子时间段的嵌套', '注明耗时是实测还是示意'],
+      prompt: '用 Archify 瀑布图模式绘制这次运行。每个时间段给出开始时间和时长，用重叠表示并发，子时间段嵌套在父级之下。注明耗时是实测还是示意，不要编造记录中不存在的时长。',
+    },
+  },
+  {
     id: 'layout-repair', type: 'architecture', proof: 'web-app',
-    presentation: { preset: 'classic', motion: 'static' },
+    presentation: { preset: 'classic', motion: 'trace' },
     signals: [
       ['layout repair', 20], ['repair order', 20], ['fix order', 20],
       ['viewport overflow', 20], ['overflow', 16], ['scrollheight', 16], ['scrollwidth', 16],
@@ -296,9 +396,9 @@ const RAW_RECIPES = [
         'repair order: schema → overlap → direction → crossings → labels',
         'via contract: absolute [x, y] intermediate points; route = [start, ...via, end]',
         'desktop viewport budget for the complete page, including header and necessary cards',
-        'validate after each edit, then inspect the final HTML in a browser',
+        'rerun finalize after each edit (use standalone validate only for focused diagnosis); stop and report after two focused repairs plus one evidence-based retry per persistent issue',
       ],
-      prompt: 'Use Archify to repair this existing diagram while preserving its diagram type, topology, meaningful labels, and presentation settings. Follow references/authoring-contract.md in this order: (1) schema and missing/invalid meta.quality_profile; (2) node overlap or out-of-range placement; (3) edge-through-node and endpoint-direction errors; (4) crossings, ambiguous corridors, border runs, excessive detours, and route rhythm; (5) labels: label-to-node, label-to-label, then label-to-route clearance. Run validate after every edit and use diagnostics[] code, subject, evidence, and supportedFixes; apply one diagnosed geometry control at a time. Where the current schema supports via, it is an ordered array of absolute SVG [x, y] intermediate points: the route is [start, ...via, end], with start/end supplied by the node anchors. Explicit via points override automatic routing; they are not offsets or a request for automatic obstacle avoidance. For an orthogonal repair, align adjacent points on the same x or y and make the first/final segment respect fromSide/toSide; use only controls supported by the current diagram mode. Follow references/delivery-contract.md for the viewport budget: check 1440×900, 1600×1000, 1920×1080, and 2048×1320; require document.documentElement.scrollWidth <= window.innerWidth. Prefer document.documentElement.scrollHeight <= window.innerHeight, but preserve a Reader-declared readable vertical page scroll when browser-check explicitly accepts it after reaching the projected-text floor. Budget the entire page, including header, diagram, and necessary cards. Repair every other overflow by removing only redundant content or compacting spacing first; do not hide overflow, clip content, introduce an internal diagram scroller, stretch the SVG, or shrink typography to force a pass. Let finalize run the required browser evidence; run perceptual visual review only when requested or escalated by the delivery contract.',
+      prompt: 'Use Archify to repair this existing diagram while preserving its diagram type, topology, meaningful labels, and presentation settings. Follow references/authoring-contract.md in this order: (1) schema and missing/invalid meta.quality_profile; (2) node overlap or out-of-range placement; (3) edge-through-node and endpoint-direction errors; (4) crossings, ambiguous corridors, border runs, excessive detours, and route rhythm; (5) labels: label-to-node, label-to-label, then label-to-route clearance. After each edit, rerun the complete finalize command at the same effective quality (omitting any earlier --candidate-sha256) and use diagnostics[] code, subject, evidence, and supportedFixes; apply one diagnosed geometry control at a time. Use standalone validate only for focused diagnosis. Track the repair limit per persistent issue (code, subject, stage, and evidence): if it survives two focused repairs, inspect measured geometry or the relevant contract; after one evidence-based retry, report the concrete gap. Where the current schema supports via, it is an ordered array of absolute SVG [x, y] intermediate points: the route is [start, ...via, end], with start/end supplied by the node anchors. Explicit via points override automatic routing; they are not offsets or a request for automatic obstacle avoidance. For an orthogonal repair, align adjacent points on the same x or y and make the first/final segment respect fromSide/toSide; use only controls supported by the current diagram mode. Follow references/delivery-contract.md for the viewport budget: check 1440×900, 1600×1000, 1920×1080, and 2048×1320; require document.documentElement.scrollWidth <= window.innerWidth. Prefer document.documentElement.scrollHeight <= window.innerHeight, but preserve a Reader-declared readable vertical page scroll when browser-check explicitly accepts it after reaching the projected-text floor. Budget the entire page, including header, diagram, and necessary cards. Repair every other overflow by removing only redundant content or compacting spacing first; do not hide overflow, clip content, introduce an internal diagram scroller, stretch the SVG, or shrink typography to force a pass. Let finalize run the required browser evidence; run perceptual visual review only when requested or escalated by the delivery contract.',
     },
     zh: {
       title: '布局修复', question: '现有图为什么仍然溢出、重叠或连线穿过节点，应该先修什么？',
@@ -309,9 +409,9 @@ const RAW_RECIPES = [
         '修复顺序：schema → 重叠 → 方向 → 交叉 → 标签',
         'via 契约：绝对 [x, y] 中间点；路径 = [start, ...via, end]',
         '包含标题和必要卡片的整页桌面视口预算',
-        '每次修改后 validate，最终在浏览器中检查 HTML',
+        '每次修改后重新运行 finalize（仅在定向诊断时单独用 validate）；同一持久问题两次定向修复加一次基于证据的重试后停止并汇报',
       ],
-      prompt: '用 Archify 修复这张现有图，保留图表类型、拓扑、有意义的标签和表现设置。遵循 references/authoring-contract.md 的顺序：(1) schema 错误及缺失或无效的 meta.quality_profile；(2) 节点重叠或越界；(3) 连线穿过节点及端点方向错误；(4) 交叉、含混的共享通道、贴边走线、过度绕行和转弯节奏；(5) 标签与节点、标签与标签、标签与连线的间距。每次修改后运行 validate，依据 diagnostics[] 的 code、subject、evidence 和 supportedFixes，每次只应用一项有诊断依据的几何控制。当前 schema 支持 via 时，它是按顺序排列的绝对 SVG [x, y] 中间点数组：路径为 [start, ...via, end]，起终点由节点锚点提供。显式 via 会覆盖自动路由，不是偏移量，也不会请求自动绕障。修复正交走线时，相邻点应共享 x 或 y，首尾线段应遵守 fromSide/toSide；只使用当前模式支持的控制字段。视口预算遵循 references/delivery-contract.md：检查 1440×900、1600×1000、1920×1080 和 2048×1320，要求 document.documentElement.scrollWidth <= window.innerWidth。优先满足 document.documentElement.scrollHeight <= window.innerHeight；如果 browser-check 明确确认 Reader 已达到投影文字下限并接受可读的页面纵向滚动，则保留该滚动。预算覆盖整页，包括标题、主图和必要卡片。其他溢出先通过移除冗余内容或压缩间距修复，不得靠隐藏溢出、裁切、内部滚动区、拉伸 SVG 或缩小字体强行通过。让 finalize 执行必需的浏览器证据；只在用户要求或 delivery contract 规定的升级条件下进行感知视觉审阅。',
+      prompt: '用 Archify 修复这张现有图，保留图表类型、拓扑、有意义的标签和表现设置。遵循 references/authoring-contract.md 的顺序：(1) schema 错误及缺失或无效的 meta.quality_profile；(2) 节点重叠或越界；(3) 连线穿过节点及端点方向错误；(4) 交叉、含混的共享通道、贴边走线、过度绕行和转弯节奏；(5) 标签与节点、标签与标签、标签与连线的间距。每次修改后以相同有效质量重新运行完整的 finalize 命令（去掉先前绑定的 --candidate-sha256），依据 diagnostics[] 的 code、subject、evidence 和 supportedFixes，每次只应用一项有诊断依据的几何控制。仅在定向诊断时单独运行 validate。按持久问题（code、subject、stage 和 evidence）追踪修复次数：若两次定向修复后仍未解决，先检查实测几何或相关契约；再做一次基于证据的重试后若仍失败，直接汇报具体缺口。当前 schema 支持 via 时，它是按顺序排列的绝对 SVG [x, y] 中间点数组：路径为 [start, ...via, end]，起终点由节点锚点提供。显式 via 会覆盖自动路由，不是偏移量，也不会请求自动绕障。修复正交走线时，相邻点应共享 x 或 y，首尾线段应遵守 fromSide/toSide；只使用当前模式支持的控制字段。视口预算遵循 references/delivery-contract.md：检查 1440×900、1600×1000、1920×1080 和 2048×1320，要求 document.documentElement.scrollWidth <= window.innerWidth。优先满足 document.documentElement.scrollHeight <= window.innerHeight；如果 browser-check 明确确认 Reader 已达到投影文字下限并接受可读的页面纵向滚动，则保留该滚动。预算覆盖整页，包括标题、主图和必要卡片。其他溢出先通过移除冗余内容或压缩间距修复，不得靠隐藏溢出、裁切、内部滚动区、拉伸 SVG 或缩小字体强行通过。让 finalize 执行必需的浏览器证据；只在用户要求或 delivery contract 规定的升级条件下进行感知视觉审阅。',
     },
   },
 ];

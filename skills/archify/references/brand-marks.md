@@ -48,25 +48,15 @@ does; `brand` explains whose product it is.
    URL or silently assign a visually similar company.
 
 Known-brand URLs resolve to the bundled vector instead of using the network.
-For discovered icon `href` attributes, capture decodes the basic named references
-`amp`, `quot`, `apos`, `lt`, `gt` (and their defined uppercase aliases), plus
-decimal and hexadecimal numeric references, once before URL resolution. Thus
-`/icon.png?v=1&amp;size=32` requests `/icon.png?v=1&size=32`. URL percent escapes
-remain intact; nested escapes are not decoded recursively. This bounded decoder
-does not add a general HTML parser or support every named HTML entity.
-HTML reads stop at an explicit head ending outside comments, raw-text elements
-and quoted attributes, including when those tokens span network chunks. The
-256 KiB head limit and capture deadline still apply; a larger body after the
-head is not read for icon discovery.
-Icon candidates come from complete `link` tags outside comments, raw text and
-template contents. Attribute values and lookalike names such as `data-href`
-cannot supply icon declarations; quoted `>` characters stay within their tags.
-For `text/html`, discovery treats `noscript` contents as raw text, matching
-scripting-enabled HTML parsing; capture does not execute scripts. This exclusion
-does not apply to `application/xhtml+xml`, where `noscript` links remain
-discoverable. XHTML empty elements such as `<script />` and `<template />` do not
-hide following links; the same trailing slash does not close those elements in
-`text/html`.
+
+## Capture safety and recovery
+
+Treat every URL as untrusted, including redirects, final URLs and icon links.
+Never bypass capture checks. Capture reads up to 256 KiB of page head and
+1 MiB per icon (PNG, JPEG, WebP or ICO). Only uncompressed responses are accepted.
+The default deadline is 8 seconds (`ARCHIFY_BRAND_CAPTURE_TIMEOUT_MS` accepts
+100–30000 ms). A later usable icon can succeed after a rejected candidate.
+
 Unknown URL capture accepts only bounded raster image formats, blocks
 credentials, nonstandard public ports, and private or link-local destinations,
 uses bounded concurrency and one total deadline, and returns the captured
@@ -94,20 +84,6 @@ discovery now selects a different icon. Inspect the intended icon, rerun the
 capture command above for the same URL, and explicitly replace the authored
 `brand` value with the returned pin. Existing pins are not rewritten
 automatically, and digest verification remains enforced.
-
-For ICO captures, every directory entry must reference a non-empty image range
-after the complete directory and within the downloaded file. This bounds check
-also applies when reproducing a pinned capture. PNG/DIB payloads, multiple
-images, shared or out-of-order ranges, and trailing bytes remain supported;
-the check does not decode pixels or guarantee that an otherwise bounded payload
-is decodable. A rejected ICO candidate does not prevent trying later icons.
-
-Page, icon and redirect requests send `Accept-Encoding: identity`. Capture does
-not decompress response bodies: a successful response declaring another content
-coding is closed and rejected explicitly. This keeps the existing byte limits
-and pinned digest tied to the unencoded representation. A later usable icon may
-still succeed; otherwise an encoding error is retained instead of being hidden
-by an unrelated favicon 404.
 
 The final artifact never fetches a brand asset when opened. Preset vectors and
 digest-verified captured site icons remain embedded in SVG, PNG, WebP, JPEG,
